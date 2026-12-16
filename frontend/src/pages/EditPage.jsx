@@ -17,6 +17,8 @@ export default function EditPage() {
   const [value, setValue] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  
+
   useEffect(() => {
     if (validId) dispatch(loadScan(scanId));
   }, [dispatch, scanId, validId]);
@@ -71,7 +73,7 @@ export default function EditPage() {
             <img src={scan.image} alt={`Plate ${scan.plate_number}`} />
           </a>
           <dl className="meta-list">
-            <dt>Scan</dt>
+            <dt>Scan Id</dt>
             <dd>#{scan.id}</dd>
             <dt>Scanned</dt>
             <dd>{new Date(scan.created_at).toLocaleString()}</dd>
