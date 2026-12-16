@@ -320,7 +320,6 @@ Invoke-RestMethod `
 | `image` | `ImageField` | Original upload under `plates/%Y/%m/` |
 | `raw_text` | `CharField(100)` | Original text returned by OCR |
 | `plate_number` | `CharField(20)` | User-visible plate number |
-| `confidence` | `FloatField` | OCR confidence, or `null` |
 | `is_corrected` | `BooleanField` | Indicates that plate text differs from OCR |
 | `created_at` | `DateTimeField` | Automatic creation timestamp |
 
@@ -490,8 +489,7 @@ Ordering values:
 
 - `newest`
 - `oldest`
-- `confidence_high`
-- `confidence_low`
+
 
 Paginated response:
 
