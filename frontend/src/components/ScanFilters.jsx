@@ -36,7 +36,6 @@ export default function ScanFilters() {
 
       <select className="field" value={filters.corrected} onChange={(e) => set({ corrected: e.target.value })} aria-label="Correction status">
         <option value="">All scans</option>
-        <option value="false">As recognized</option>
         <option value="true">Corrected by user</option>
       </select>
 

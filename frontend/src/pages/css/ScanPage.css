@@ -1,9 +1,33 @@
-.narrow { max-width: 560px; margin: 0 auto; }
-.intro { text-align: center; color: var(--muted); margin: 0 0 16px; }
-
-.tabs { display: flex; gap: 8px; margin-bottom: 18px; }
-.tabs button {
-  flex: 1; padding: 10px; border: 1px solid var(--border); background: transparent;
-  border-radius: 10px; font-size: 1rem; cursor: pointer; color: var(--muted);
+.narrow {
+  max-width: 560px;
+  margin: 0 auto;
 }
-.tabs button.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+.intro {
+  text-align: center;
+  color: var(--muted);
+  margin: 0 0 16px;
+}
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.tabs button {
+  flex: 1;
+  padding: 10px;
+  border: 1px solid var(--border);
+  background: transparent;
+  border-radius: 10px;
+  font-size: 1rem;
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.tabs button.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}

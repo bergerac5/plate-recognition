@@ -48,7 +48,7 @@ const initialState = {
   count: 0,
   totalPages: 1,
   page: 1,
-  pageSize: 5,
+  pageSize: 3,
   filters: defaultFilters,
   status: "idle", // idle | loading | ready | error
   error: null,

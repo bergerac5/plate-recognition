@@ -1,5 +1,13 @@
 .dropzone {
-  border: 2px dashed var(--border); border-radius: 12px; padding: 36px 16px;
-  text-align: center; color: var(--muted); transition: all 0.15s;
+  border: 2px dashed var(--border);
+  border-radius: 12px;
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--muted);
+  transition: all 0.15s;
 }
-.dropzone.dragging { border-color: var(--primary); background: #eef2ff; }
+
+.dropzone.dragging {
+  border-color: var(--primary);
+  background: #eef2ff;
+}

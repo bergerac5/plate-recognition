@@ -49,20 +49,20 @@ export default function EditPage() {
   const save = () =>
     dispatch(saveEdit(value))
       .unwrap()
-      .then(() => navigate("/history"))
+      .then(() => navigate("/data"))
       .catch(() => {}); // the thunk already showed the error toast
 
   const remove = () =>
     dispatch(deleteCurrent())
       .unwrap()
-      .then(() => navigate("/history"))
+      .then(() => navigate("/data"))
       .catch(() => setConfirmDelete(false));
 
   return (
     <section className="card">
       <div className="edit-head">
         <h2>Update plate</h2>
-        <Link to="/history" className="back-link">← All plates</Link>
+        <Link to="/data" className="back-link">← All plates</Link>
       </div>
 
       <div className="edit-grid">
@@ -125,7 +125,7 @@ export default function EditPage() {
               </>
             ) : (
               <>
-                <Link className="btn ghost" to="/history">Cancel</Link>
+                <Link className="btn ghost" to="/data">Cancel</Link>
                 <button className="btn ghost" onClick={() => setConfirmDelete(true)}>Delete scan</button>
               </>
             )}
