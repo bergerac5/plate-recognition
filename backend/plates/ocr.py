@@ -1,3 +1,4 @@
+import logging
 import re
 
 import cv2
@@ -6,6 +7,8 @@ import pytesseract
 from django.conf import settings
 
 from .exceptions import InvalidImageError, OcrUnavailableError
+
+logger = logging.getLogger(__name__)
 
 if settings.TESSERACT_CMD:
     pytesseract.pytesseract.tesseract_cmd = settings.TESSERACT_CMD
@@ -135,25 +138,22 @@ def _format(text: str) -> str:
     return " ".join(g for g in m.groups() if g)
 
 
-def recognize_plate(data: bytes) -> tuple[str, float]:
+def recognize_plate(data: bytes) -> str:
     img = _decode(data)
     candidates = [c for c in (_find_plate(img), img) if c is not None]
 
-    best_text, best_conf, best_score = "", 0.0, -1.0
+    best_text, best_score = "", -1.0
 
     try:
         for candidate in candidates:
             text, conf = _read(candidate)
             score = _score(text, conf)
             if text and score > best_score:
-                best_text, best_conf, best_score = text, conf, score
-
+                best_text, best_score = text, score
     except pytesseract.TesseractNotFoundError as e:
-        print("TesseractNotFoundError:", e)
         raise OcrUnavailableError(str(e))
-
-    except Exception as e:
-        print("REAL OCR ERROR:", repr(e))
+    except Exception:
+        logger.exception("OCR failed")
         raise
 
-    return _format(best_text), round(best_conf, 1)
+    return _format(best_text)

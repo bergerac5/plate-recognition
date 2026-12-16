@@ -8,11 +8,11 @@ from .ocr import recognize_plate
 def scan_create(*, image) -> PlateScan:
     data = image.read()
     image.seek(0)
-    text, confidence = recognize_plate(data)
+    text = recognize_plate(data)
     if not text:
         raise NoPlateFoundError("No plate number could be read. Retake the photo or try another one.")
     return PlateScan.objects.create(
-        image=image, raw_text=text, plate_number=text, confidence=confidence
+        image=image, raw_text=text, plate_number=text
     )
 
 
