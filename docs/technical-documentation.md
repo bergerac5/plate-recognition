@@ -489,8 +489,7 @@ Ordering values:
 
 - `newest`
 - `oldest`
-- `confidence_high`
-- `confidence_low`
+
 
 Paginated response:
 
