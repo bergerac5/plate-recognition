@@ -1,0 +1,31 @@
+.field.small { padding: 6px 8px; }
+
+.list-meta {
+  display: flex; justify-content: space-between; align-items: center;
+  margin: 6px 0 10px; font-size: 0.9rem; color: var(--muted);
+}
+
+.scan-list { list-style: none; margin: 0; padding: 0; transition: opacity 0.15s; }
+.scan-list.dim { opacity: 0.5; }
+
+.scan-item {
+  display: grid; grid-template-columns: 96px 1fr auto; gap: 14px; align-items: center;
+  padding: 12px 0; border-top: 1px solid var(--border);
+}
+.scan-item img { width: 96px; height: 64px; object-fit: cover; border-radius: 8px; background: #eef0f6; display: block; }
+.scan-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.scan-plate { font-family: "Courier New", monospace; font-size: 1.25rem; letter-spacing: 2px; }
+
+.badges { display: flex; gap: 6px; flex-wrap: wrap; }
+.badge { padding: 2px 8px; border-radius: 999px; background: #e7ecfb; color: var(--primary); font-size: 0.75rem; font-weight: 600; }
+.badge-fixed { background: #fff3bf; color: #8a6d00; }
+
+.scan-actions { display: flex; gap: 8px; }
+.scan-actions .btn { padding: 8px 12px; font-size: 0.9rem; }
+
+@media (max-width: 640px) {
+  .scan-item { grid-template-columns: 80px 1fr; }
+  .scan-item img { width: 80px; height: 56px; }
+  .scan-actions { grid-column: 1 / -1; }
+  .scan-actions .btn { flex: 1; }
+}

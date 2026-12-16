@@ -1,0 +1,11 @@
+.cropper { display: flex; flex-direction: column; gap: 14px; }
+
+.cropper-stage {
+  display: flex;
+  justify-content: center;
+  background: #11151f;
+  border-radius: 12px;
+  padding: 8px;
+}
+.cropper-stage .ReactCrop { max-width: 100%; }
+.cropper-stage img { display: block; max-width: 100%; max-height: 60vh; }

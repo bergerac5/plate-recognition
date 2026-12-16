@@ -1,0 +1,12 @@
+.app { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+
+header { text-align: center; margin-bottom: 20px; }
+header h1 { margin: 0 0 6px; font-size: 1.8rem; }
+header p { margin: 0; color: var(--muted); }
+
+.nav { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+.nav a {
+  padding: 8px 18px; border-radius: 999px; text-decoration: none;
+  color: var(--muted); border: 1px solid var(--border); font-weight: 600;
+}
+.nav a.active { background: var(--primary); border-color: var(--primary); color: #fff; }

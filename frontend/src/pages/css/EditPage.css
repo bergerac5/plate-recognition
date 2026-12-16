@@ -1,0 +1,21 @@
+.edit-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 16px; }
+.edit-head h2 { margin: 0; font-size: 1.3rem; }
+.back-link { color: var(--primary); text-decoration: none; font-weight: 600; }
+
+.edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.edit-image img {
+  width: 100%; max-height: 280px; object-fit: contain; border-radius: 12px;
+  background: #eef0f6; display: block;
+}
+
+.meta-list {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 14px;
+  margin: 14px 0 0; font-size: 0.9rem;
+}
+.meta-list dt { color: var(--muted); }
+.meta-list dd { margin: 0; }
+.mono { font-family: "Courier New", monospace; letter-spacing: 1px; }
+
+@media (max-width: 720px) {
+  .edit-grid { grid-template-columns: 1fr; }
+}

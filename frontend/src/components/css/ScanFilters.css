@@ -1,0 +1,3 @@
+.filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 14px; }
+.field.search { flex: 1 1 220px; letter-spacing: 1px; }
+.date-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.8rem; color: var(--muted); }

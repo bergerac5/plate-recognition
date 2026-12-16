@@ -1,0 +1,2 @@
+.camera { display: flex; flex-direction: column; gap: 12px; }
+.video { width: 100%; border-radius: 12px; background: #000; max-height: 60vh; object-fit: cover; }

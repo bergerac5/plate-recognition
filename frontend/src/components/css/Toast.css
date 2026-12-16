@@ -1,0 +1,7 @@
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+  padding: 12px 20px; border-radius: 10px; color: #fff; font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2); max-width: 90vw;
+}
+.toast-success { background: var(--ok); }
+.toast-error { background: var(--bad); }
