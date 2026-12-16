@@ -9,7 +9,7 @@ export default function Toast() {
 
   useEffect(() => {
     if (!toast) return;
-    const timer = setTimeout(() => dispatch(dismissToast()), 60000);
+    const timer = setTimeout(() => dispatch(dismissToast()), 5000);
     return () => clearTimeout(timer);
   }, [toast, dispatch]);
 

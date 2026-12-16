@@ -51,66 +51,69 @@ export default function ScanPage() {
 
   return (
     <div className="narrow">
-      <p className="intro">
-        Take or upload a photo of a number plate and get the text.
-      </p>
+      <div>
+        <p className="intro">
+          Take or upload a photo of a number plate and get the text.
+        </p>
 
-      {!previewUrl && !pendingFile && (
-        <section className="card">
-          <div className="tabs">
-            <button
-              className={tab === "camera" ? "active" : ""}
-              onClick={() => setTab("camera")}
-            >
-              Camera
-            </button>
-            <button
-              className={tab === "upload" ? "active" : ""}
-              onClick={() => setTab("upload")}
-            >
-              Upload
-            </button>
-          </div>
-          {tab === "camera" ? (
-            <CameraCapture
-              onCapture={choose}
+        {!previewUrl && !pendingFile && (
+          <section className="card">
+            <div className="tabs">
+              <button
+                className={tab === "camera" ? "active" : ""}
+                onClick={() => setTab("camera")}
+              >
+                Camera
+              </button>
+              <button
+                className={tab === "upload" ? "active" : ""}
+                onClick={() => setTab("upload")}
+              >
+                Upload
+              </button>
+            </div>
+            {tab === "camera" ? (
+              <CameraCapture
+                onCapture={choose}
+                onError={(msg) => dispatch(showToast("error", msg))}
+                disabled={loading}
+              />
+            ) : (
+              <ImageUpload onSelect={choose} disabled={loading} />
+            )}
+          </section>
+        )}
+
+        {pendingFile && (
+          <section className="card">
+            <ImageCropper
+              file={pendingFile}
+              onConfirm={confirmCrop}
+              onCancel={() => setPendingFile(null)}
               onError={(msg) => dispatch(showToast("error", msg))}
-              disabled={loading}
             />
-          ) : (
-            <ImageUpload onSelect={choose} disabled={loading} />
-          )}
-        </section>
-      )}
+          </section>
+        )}
 
-      {pendingFile && (
-        <section className="card">
-          <ImageCropper
-            file={pendingFile}
-            onConfirm={confirmCrop}
-            onCancel={() => setPendingFile(null)}
-            onError={(msg) => dispatch(showToast("error", msg))}
-          />
-        </section>
-      )}
-
-      {previewUrl && (
-        <section className="card">
-          <ImagePreview
-            src={previewUrl}
-            loading={loading}
-            onRetake={() => dispatch(resetScan())}
-          />
-          {scan && (
-            <PlateResult
-              scan={scan}
-              onSave={(text) => dispatch(savePlate(text))}
-              onCopy={handleCopy}
-              saving={saving}
+        {previewUrl && (
+          <section className="card">
+            <ImagePreview
+              src={previewUrl}
+              loading={loading}
+              onRetake={() => dispatch(resetScan())}
             />
-          )}
-        </section>
-      )}
+            {scan && (
+              <PlateResult
+                scan={scan}
+                onSave={(text) => dispatch(savePlate(text))}
+                onCopy={handleCopy}
+                saving={saving}
+              />
+            )}
+          </section>
+        )}
+      </div>
+      
     </div>
   );
 }
