@@ -193,12 +193,12 @@ The upload field is `image`. Images must be JPG, JPEG, PNG, or BMP and must be n
 Example filtered request:
 
 ```text
-GET /api/plates/?page=1&page_size=10&search=RAB&corrected=true&min_confidence=60&ordering=newest
+GET /api/plates/?page=1&page_size=10&search=RAB&corrected=true&&ordering=newest
 ```
 
-Supported filters: `search`, `corrected` (`true` or `false`), `min_confidence`, `date_from`, `date_to`, `ordering`, `page`, and `page_size`.
+Supported filters: `search`, `corrected` (`true` or `false`), `date_from`, `date_to`, `ordering`, `page`, and `page_size`.
 
-Ordering choices are `newest`, `oldest`, `confidence_high`, and `confidence_low`.
+Ordering choices are `newest`, `oldest`.
 
 Update a plate:
 
@@ -220,10 +220,9 @@ The backend:
 2. Decodes and scales large images for faster processing.
 3. Uses OpenCV to detect plate-shaped regions.
 4. Tests several threshold and Tesseract segmentation modes.
-5. Scores each result by OCR confidence and known plate formats.
-6. Stores both the raw OCR result and the user-visible/corrected value.
+5. Stores both the raw OCR result and the user-visible/corrected value.
 
-OCR output is not guaranteed to be accurate. Low-confidence results should be reviewed.
+OCR output is not guaranteed to be accurate. 
 
 ## Environment Variables
 

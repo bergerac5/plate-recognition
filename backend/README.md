@@ -116,17 +116,16 @@ Supported formats are JPG, JPEG, PNG, and BMP. Maximum upload size is 8 MB.
 Filter scans:
 
 ```text
-/api/plates/?page=1&page_size=10&search=RAB&corrected=true&min_confidence=60&ordering=newest
+/api/plates/?page=1&page_size=10&search=RAB&corrected=true&&ordering=newest
 ```
 
 Available filters:
 
 - `search`
 - `corrected=true|false`
-- `min_confidence`
 - `date_from=YYYY-MM-DD`
 - `date_to=YYYY-MM-DD`
-- `ordering=newest|oldest|confidence_high|confidence_low`
+- `ordering=newest|oldest`
 - `page`
 - `page_size`
 
@@ -159,7 +158,6 @@ OCR accuracy is not guaranteed. Users can correct recognized results.
 - Original image
 - Raw OCR text
 - Visible/corrected plate number
-- OCR confidence
 - Correction status
 - Creation timestamp
 

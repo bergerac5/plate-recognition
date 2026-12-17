@@ -96,7 +96,7 @@ For a scan request:
 1. Django routes the request to `ScanListCreateApi`.
 2. `ScanInputSerializer` validates the image.
 3. `scan_create()` sends the image bytes to `recognize_plate()`.
-4. OpenCV and Tesseract produce the plate text and confidence.
+4. Tesseract produce the plate text.
 5. `PlateScan.objects.create()` saves the scan.
 6. `ScanOutputSerializer` returns the stored fields.
 
@@ -221,17 +221,16 @@ Maximum image size: 8 MB.
 List and filter:
 
 ```text
-GET /api/plates/?page=1&page_size=10&search=RAB&corrected=true&min_confidence=60&ordering=newest
+GET /api/plates/?page=1&page_size=10&search=RAB&corrected=true&ordering=newest
 ```
 
 Available parameters:
 
 - `search`
 - `corrected=true|false`
-- `min_confidence`
 - `date_from=YYYY-MM-DD`
 - `date_to=YYYY-MM-DD`
-- `ordering=newest|oldest|confidence_high|confidence_low`
+- `ordering=newest|oldest`
 - `page`
 - `page_size`
 
@@ -382,7 +381,6 @@ Successful response shape:
     "image": "http://127.0.0.1:8000/media/plates/2026/12/example.jpg",
     "raw_text": "RAB 123 C",
     "plate_number": "RAB 123 C",
-    "confidence": 91.2,
     "is_corrected": false,
     "created_at": "2026-12-16T12:00:00Z"
   }
@@ -442,12 +440,11 @@ The recognition pipeline is implemented in `backend/plates/ocr.py`.
    - Inverted OTSU threshold
 10. Run Tesseract with PSM modes 7, 8, and 6.
 11. Restrict OCR characters to uppercase letters and digits.
-12. Rank candidates by confidence and regional plate plausibility.
-13. Format Rwanda plate text and reject results shorter than three alphanumeric characters.
+12. Format Rwanda plate text and reject results shorter than three alphanumeric characters.
 
 ### Candidate ranking
 
-The backend combines Tesseract confidence with pattern plausibility:
+The backend combines Tesseract with pattern plausibility:
 
 - 4–9 characters receive a score.
 - Mixed letters and digits receive a score.
@@ -480,7 +477,6 @@ Query parameters:
 | `page_size` | integer | Records per page; 1–50 |
 | `search` | string | Plate text search with spaces ignored |
 | `corrected` | string | `true` or `false` |
-| `min_confidence` | float | Minimum OCR confidence, 0–100 |
 | `date_from` | ISO date | Earliest scan date |
 | `date_to` | ISO date | Latest scan date |
 | `ordering` | string | Result ordering |
@@ -628,7 +624,7 @@ Test coverage includes:
 - Invalid uploaded files
 - Pagination
 - Search behavior
-- Correction and confidence filters
+- Correction filters
 - Invalid date ranges
 - Invalid page numbers
 
