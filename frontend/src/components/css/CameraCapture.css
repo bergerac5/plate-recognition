@@ -12,6 +12,9 @@
     object-fit: cover;
 }
 
-.btn primary{
-    
+#camera-button {
+    align-self: center;
+    min-width: 180px;
+    width: fit-content;
+    padding: 10px 24px;
 }

@@ -1,6 +1,6 @@
 import logging
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import cv2
 import numpy as np
@@ -14,15 +14,22 @@ logger = logging.getLogger(__name__)
 if settings.TESSERACT_CMD:
     pytesseract.pytesseract.tesseract_cmd = settings.TESSERACT_CMD
 
-ALLOWED = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 DIGITS = "0123456789"
+ALLOWED = LETTERS + DIGITS
 
-AGREEING_READS = 3
-MAX_FIXES = 2
-MAX_JUNK = 2
-MIN_PLATE_LEN = 6
+MAX_FIXES = 2   # give up on a layout if more characters than this need changing
+MAX_JUNK = 2    # stray characters allowed around the plate
 
+# ---------------------------------------------------------------------------
+# Plate layouts: (mask, group sizes, priority). L = letter, D = digit.
+# The first layout wins a tie, so the list is ordered by priority.
+#
+# Rwanda (all the sample plates follow these):
+#   IT 269 RE   LLDDDLL    RC 972 J / RE 263 T   LLDDDL   (yellow motorcycle)
+#   RDF 896 K   LLLDDDL    (green)               RAA 553 V   LLLDDDL   (white)
+# Only layouts of 6+ characters are listed, so random noise is unlikely to fit.
+# ---------------------------------------------------------------------------
 LAYOUTS = [
     ("LLLDDDL",  (3, 3, 1), 51),
     ("LLDDDLL",  (2, 3, 2), 50),
@@ -34,16 +41,10 @@ LAYOUTS = [
     ("LLLDDD",   (3, 3), 25),      # ABC 123
 ]
 
+# Characters OCR commonly mixes up, by the kind of slot they are in.
 DIGIT_TO_LETTER = {"0": "O", "1": "I", "2": "Z", "4": "A", "5": "S", "6": "G", "8": "B"}
 LETTER_TO_DIGIT = {"O": "0", "Q": "0", "D": "0", "I": "1", "L": "1", "Z": "2",
                    "A": "4", "S": "5", "G": "6", "B": "8"}
-
-ROTATIONS = (
-    None,
-    cv2.ROTATE_90_CLOCKWISE,
-    cv2.ROTATE_180,
-    cv2.ROTATE_90_COUNTERCLOCKWISE,
-)
 
 
 def _decode(data: bytes):
@@ -51,349 +52,251 @@ def _decode(data: bytes):
     if img is None:
         raise InvalidImageError("The file is not a valid image")
     h, w = img.shape[:2]
-    if w > 1600:
+    if w > 1600:  # phone photos are huge; shrink for speed
         img = cv2.resize(img, (1600, int(h * 1600 / w)), interpolation=cv2.INTER_AREA)
     return img
 
 
-# --- geometry helpers ------------------------------------------------------
+# --- 1. finding the plate and straightening it --------------------------------
 
-def _order_points(pts):
-    pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
-    s = pts.sum(axis=1)
-    d = np.diff(pts, axis=1).ravel()
-    return np.array([
-        pts[np.argmin(s)],
-        pts[np.argmin(d)],
-        pts[np.argmax(s)],
-        pts[np.argmax(d)],
-    ], dtype=np.float32)
-
-
-def _warp_quad(img, quad):
-    tl, tr, br, bl = _order_points(quad)
-    w = int(max(np.linalg.norm(br - bl), np.linalg.norm(tr - tl)))
-    h = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
-    if w < 40 or h < 10:
-        return None
-    dst = np.array([[0, 0], [w - 1, 0], [w - 1, h - 1], [0, h - 1]], dtype=np.float32)
-    M = cv2.getPerspectiveTransform(
-        np.array([tl, tr, br, bl], dtype=np.float32), dst
+def _order(points):
+    """Order four corner points as top-left, top-right, bottom-right, bottom-left."""
+    s = points.sum(axis=1)
+    d = np.diff(points, axis=1).ravel()
+    return np.array(
+        [points[np.argmin(s)], points[np.argmin(d)], points[np.argmax(s)], points[np.argmax(d)]],
+        dtype="float32",
     )
-    warped = cv2.warpPerspective(img, M, (w, h))
-    pad = max(4, int(0.03 * h))
-    return cv2.copyMakeBorder(warped, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
 
 
-# --- plate candidate detection ---------------------------------------------
+def _warp(img, quad):
+    """Cut the quadrilateral out of the photo and make it a flat, upright rectangle."""
+    tl, tr, br, bl = _order(quad)
+    width = int(max(np.linalg.norm(br - bl), np.linalg.norm(tr - tl)))
+    height = int(max(np.linalg.norm(tr - br), np.linalg.norm(tl - bl)))
+    if width < 20 or height < 10:
+        return None
+    target = np.array([[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]], dtype="float32")
+    matrix = cv2.getPerspectiveTransform(np.array([tl, tr, br, bl], dtype="float32"), target)
+    return cv2.warpPerspective(img, matrix, (width, height))
+
+
+def _quads_from_mask(mask, area):
+    """Four-cornered shapes found in a black/white mask (a tilted plate gives a tilted quad)."""
+    quads = []
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:6]:
+        if cv2.contourArea(c) < 0.015 * area:
+            continue
+        hull = cv2.convexHull(c)
+        perimeter = cv2.arcLength(hull, True)
+        shapes = []
+        for eps in (0.02, 0.04, 0.06):
+            approx = cv2.approxPolyDP(hull, eps * perimeter, True)
+            if len(approx) == 4:
+                shapes.append(approx.reshape(4, 2).astype("float32"))
+                break
+        shapes.append(cv2.boxPoints(cv2.minAreaRect(c)).astype("float32"))  # plain rotated rectangle
+        for quad in shapes:
+            quad_area = cv2.contourArea(quad)
+            if 0.015 * area <= quad_area <= 0.7 * area and cv2.contourArea(c) / quad_area >= 0.7:
+                quads.append(quad)
+    return quads
+
+
+def _candidate_plates(img):
+    """
+    Many guesses at where the plate is, each straightened. Guessing is cheap, so we make a lot
+    of guesses (different brightness cut-offs) and let the content decide which ones are real.
+    """
+    gray = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+    area = img.shape[0] * img.shape[1]
+    otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
+    cutoffs = {otsu} | {float(np.percentile(gray, p)) for p in range(30, 96, 5)} | set(range(60, 231, 15))
+
+    found = []  # (quad, straightened plate)
+    for cutoff in sorted(cutoffs):
+        bright = (gray > cutoff).astype(np.uint8) * 255
+        for open_size in (5, 15):  # the bigger one cuts a plate loose from bright neighbours
+            mask = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((open_size, open_size), np.uint8))
+            for quad in _quads_from_mask(mask, area):
+                plate = _warp(img, quad)
+                if plate is None:
+                    continue
+                ph, pw = plate.shape[:2]
+                if 1.2 <= pw / ph <= 6.5:
+                    found.append((quad, plate))
+    return found
+
+
+def _looks_like_a_plate(plate):
+    """Cheap content check: tall characters in three groups (letters, 3 digits, letters)."""
+    segmented = _segment(plate)
+    if segmented is None:
+        return False
+    _, stats, chars = segmented
+    sizes = [len(g) for g in _split_groups(stats, chars)]
+    return len(sizes) == 3 and 2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2
+
 
 def _find_plates(img, limit=3):
-    gray = cv2.bilateralFilter(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 11, 17, 17)
-    edges = cv2.Canny(gray, 30, 200)
-    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    area = img.shape[0] * img.shape[1]
-
-    crops, boxes = [], []
-    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:30]:
-        approx = cv2.approxPolyDP(c, 0.018 * cv2.arcLength(c, True), True)
-        if len(approx) != 4:
+    """
+    Return (confirmed, guesses): `confirmed` are straightened regions whose content looks like a
+    plate, tightest first, with near-duplicates removed; `guesses` are plate-shaped regions
+    that did not pass, kept for the generic reader.
+    """
+    confirmed, guesses, taken = [], [], []
+    for quad, plate in sorted(_candidate_plates(img), key=lambda qp: qp[1].shape[0] * qp[1].shape[1]):
+        center = tuple(float(v) for v in quad.mean(axis=0))
+        quad_area = cv2.contourArea(quad)
+        duplicate = any(
+            cv2.pointPolygonTest(q.reshape(-1, 1, 2), center, False) >= 0 and 0.5 <= quad_area / a <= 2
+            for q, a in taken
+        )
+        if duplicate:
             continue
-        x, y, w, h = cv2.boundingRect(approx)
-        if h == 0:
-            continue
-        if not (1.0 <= w / h <= 6.5 and 0.005 * area <= w * h <= 0.4 * area):
-            continue
-        cx, cy = x + w / 2, y + h / 2
-        if any(bx <= cx <= bx + bw and by <= cy <= by + bh for bx, by, bw, bh in boxes):
-            continue
-        warped = _warp_quad(img, approx)
-        if warped is None:
-            continue
-        boxes.append((x, y, w, h))
-        crops.append(warped)
-        if len(crops) == limit:
-            break
-    return crops
-
-
-def _find_white_plates(img, limit=2):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([0, 0, 140]), np.array([180, 100, 255]))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    crops, boxes = [], []
-    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:10]:
-        rect = cv2.minAreaRect(c)
-        (_, _), (rw, rh), _ = rect
-        if min(rw, rh) < 10:
-            continue
-        long_side, short_side = max(rw, rh), min(rw, rh)
-        if not (2.0 <= long_side / short_side <= 6.5):
-            continue
-        x, y, w, h = cv2.boundingRect(cv2.boxPoints(rect))
-        cx, cy = x + w / 2, y + h / 2
-        if any(bx <= cx <= bx + bw and by <= cy <= by + bh for bx, by, bw, bh in boxes):
-            continue
-        warped = _warp_quad(img, cv2.boxPoints(rect))
-        if warped is None:
-            continue
-        boxes.append((x, y, w, h))
-        crops.append(warped)
-        if len(crops) == limit:
-            break
-    return crops
-
-
-def _find_yellow_plates(img, limit=2):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([15, 80, 120]), np.array([40, 255, 255]))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    img_area = img.shape[0] * img.shape[1]
-    crops, boxes = [], []
-    for c in sorted(contours, key=cv2.contourArea, reverse=True)[:10]:
-        if cv2.contourArea(c) < 0.002 * img_area:
-            continue
-        rect = cv2.minAreaRect(c)
-        (_, _), (rw, rh), _ = rect
-        if min(rw, rh) < 10:
-            continue
-        long_side, short_side = max(rw, rh), min(rw, rh)
-        if not (1.0 <= long_side / short_side <= 6.5):
-            continue
-        x, y, w, h = cv2.boundingRect(cv2.boxPoints(rect))
-        cx, cy = x + w / 2, y + h / 2
-        if any(bx <= cx <= bx + bw and by <= cy <= by + bh for bx, by, bw, bh in boxes):
-            continue
-        warped = _warp_quad(img, cv2.boxPoints(rect))
-        if warped is None:
-            continue
-        boxes.append((x, y, w, h))
-        crops.append(warped)
-        if len(crops) == limit:
-            break
-    return crops
-
-
-# --- colour masks & character components ----------------------------------
-
-def _green_mask(img):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, np.array([35, 80, 30]), np.array([90, 255, 255]))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    return mask
-
-
-def _red_mask(img):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    m1 = cv2.inRange(hsv, np.array([0, 40, 10]), np.array([15, 255, 255]))
-    m2 = cv2.inRange(hsv, np.array([160, 40, 10]), np.array([180, 255, 255]))
-    mask = cv2.bitwise_or(m1, m2)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-    return mask
-
-
-def _is_character_shape(w, h):
-    if h <= 0:
-        return False
-    return (w / h) <= 0.72
-
-
-def _sort_reading_order(comps):
-    if not comps:
-        return comps
-    comps = sorted(comps, key=lambda c: c[1] + c[3] / 2.0)
-    med_h = float(np.median([c[3] for c in comps]))
-    lines = []
-    for c in comps:
-        cy = c[1] + c[3] / 2.0
-        placed = False
-        for line in lines:
-            if abs(cy - line["cy"]) <= 0.75 * med_h:
-                line["comps"].append(c)
-                line["cy"] = float(np.mean([cc[1] + cc[3] / 2.0 for cc in line["comps"]]))
-                placed = True
+        if _looks_like_a_plate(plate):
+            confirmed.append(plate)
+            taken.append((quad, quad_area))
+            if len(confirmed) == limit:
                 break
-        if not placed:
-            lines.append({"cy": cy, "comps": [c]})
-    lines.sort(key=lambda l: l["cy"])
-    out = []
-    for line in lines:
-        line["comps"].sort(key=lambda c: c[0])
-        out.extend(line["comps"])
-    return out
+        elif len(guesses) < limit:
+            guesses.append(plate)
+    return confirmed, guesses
 
 
-def _components_from_mask(img, mask, reading_order=False):
-    H, W = mask.shape
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+# --- 2. structured reader: one group of characters at a time ------------------
 
-    comps = []
-    for i in range(1, num):
-        x, y, w, h, area = stats[i]
-        if area < max(8, 0.00006 * H * W):
-            continue
-        if w > 0.45 * W or h > 0.85 * H:
-            continue
-        if x <= 1 or y <= 1 or x + w >= W - 1 or y + h >= H - 1:
-            continue
-        if not _is_character_shape(w, h):
-            continue
-        comps.append((x, y, w, h, i, area))
+def _segment(plate):
+    """Find the tall character shapes on a straightened plate (drops border, emblem, screws)."""
+    h0, w0 = plate.shape[:2]
+    y, x = int(h0 * 0.08), int(w0 * 0.04)  # cut the plate's own border off
+    inner = plate[y : h0 - y, x : w0 - x]
+    gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
+    gray = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    if ink.mean() > 127:  # mostly "ink" means light text on a dark plate, so flip it
+        ink = cv2.bitwise_not(ink)
 
-    if not comps:
-        return None, [], None
-
-    max_h = max(c[3] for c in comps)
-    comps = [c for c in comps if c[3] >= 0.35 * max_h and c[2] >= 0.006 * W]
-    if reading_order:
-        comps = _sort_reading_order(comps)
-    else:
-        comps.sort(key=lambda c: c[0])
-
-    clean = np.zeros_like(mask)
-    for _, _, _, _, label, _ in comps:
-        clean[labels == label] = 255
-    return clean, comps, labels
+    h, w = ink.shape
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
+    comps = [i for i in range(1, n) if stats[i][4] > 150 and stats[i][2] < 0.3 * w and stats[i][3] >= 0.4 * h]
+    if len(comps) < 4:
+        return None
+    tallest = max(stats[i][3] for i in comps)
+    chars = sorted((i for i in comps if stats[i][3] >= 0.75 * tallest), key=lambda i: stats[i][0])
+    return labels, stats, chars
 
 
-def _green_components(img):
-    return _components_from_mask(img, _green_mask(img), reading_order=False)
+def _split_groups(stats, chars):
+    """
+    Split the characters into groups (letters / digits / letters) at the wide gaps.
+    "Wide" is judged against this plate's own letter spacing, so it works for tightly
+    and loosely spaced fonts alike.
+    """
+    if len(chars) < 2:
+        return [list(chars)]
+    widths = sorted(stats[i][2] for i in chars)
+    median_width = widths[len(widths) // 2]
+    gaps = [stats[b][0] - (stats[a][0] + stats[a][2]) for a, b in zip(chars, chars[1:])]
+    median_gap = sorted(gaps)[len(gaps) // 2]
+    threshold = max(0.3 * median_width, 3 * max(median_gap, 1))
 
-
-def _red_components(img):
-    return _components_from_mask(img, _red_mask(img), reading_order=True)
-
-
-def _ocr_char(clean, labels, comp, kind):
-    x, y, w, h, label, _ = comp
-    H, W = clean.shape
-    pad = max(4, int(0.15 * h))
-    x0, y0 = max(0, x - pad), max(0, y - pad)
-    x1, y1 = min(W, x + w + pad), min(H, y + h + pad)
-
-    char_mask = np.where(labels[y0:y1, x0:x1] == label, 255, 0).astype(np.uint8)
-    char = cv2.bitwise_not(char_mask)
-    char = cv2.copyMakeBorder(char, 30, 30, 30, 30, cv2.BORDER_CONSTANT, value=255)
-
-    scale = 128.0 / char.shape[0]
-    char = cv2.resize(char, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    _, char = cv2.threshold(char, 127, 255, cv2.THRESH_BINARY)
-
-    whitelist = LETTERS if kind == "L" else DIGITS
-
-    for oem in ("0", "1"):
-        for psm in (10, 8):
-            config = f"--oem {oem} --psm {psm} -c tessedit_char_whitelist={whitelist}"
-            try:
-                raw = pytesseract.image_to_string(char, config=config)
-            except pytesseract.TesseractError:
-                continue
-            txt = re.sub(r"[^A-Z0-9]", "", raw.upper())
-            if not txt:
-                continue
-            ch = txt[0]
-            if kind == "L" and ch.isalpha():
-                return ch
-            if kind == "D" and ch.isdigit():
-                return ch
-    return ""
-
-
-def _read_by_components(clean, comps, labels):
-    if not comps:
-        return ""
-    n = len(comps)
-    candidates = [l for l in LAYOUTS if len(l[0]) == n]
-    if not candidates:
-        return ""
-    candidates.sort(key=lambda l: -l[2])
-    best = None
-    for mask_str, sizes, priority in candidates[:2]:
-        chars = []
-        for comp, kind in zip(comps, mask_str):
-            ch = _ocr_char(clean, labels, comp, kind)
-            if not ch:
-                break
-            chars.append(ch)
+    groups, current = [], [chars[0]]
+    for gap, nxt in zip(gaps, chars[1:]):
+        if gap > threshold:
+            groups.append(current)
+            current = [nxt]
         else:
-            raw = "".join(chars)
-            plate, bonus = _interpret(raw)
-            if plate and bonus > 0:
-                score = priority + bonus
-                if best is None or score > best[0]:
-                    best = (score, plate)
-    return best[1] if best else ""
+            current.append(nxt)
+    groups.append(current)
+    return groups
 
 
-def _read_colour_by_components(img, mask_func, reading_order):
-    for rot in ROTATIONS:
-        im = img if rot is None else cv2.rotate(img, rot)
-        clean, comps, labels = _components_from_mask(im, mask_func(im), reading_order=reading_order)
-        res = _read_by_components(clean, comps, labels)
-        if res:
-            return res
-    return ""
+def _render(labels, stats, group, top, bottom, out_h, gap_frac, stretch=1.0):
+    """Draw the group's characters as clean black text on white, at a size Tesseract likes."""
+    ch = bottom - top
+    gap_px = max(int(gap_frac * ch), 2)
+    parts = []
+    for i in group:
+        x, y, w, h, _ = stats[i]
+        glyph = np.full((ch, w), 255, np.uint8)
+        glyph[(y - top) : (y - top) + h][labels[y : y + h, x : x + w] == i] = 0
+        parts += [glyph, np.full((ch, gap_px), 255, np.uint8)]
+    line = np.hstack(parts[:-1])
+    line = cv2.copyMakeBorder(line, ch // 3, ch // 3, ch // 2, ch // 2, cv2.BORDER_CONSTANT, value=255)
+    scale = out_h / ch
+    return cv2.resize(line, None, fx=scale * stretch, fy=scale, interpolation=cv2.INTER_AREA)
 
 
-def _read_red_by_components(img):
-    return _read_colour_by_components(img, _red_mask, reading_order=True)
+def _vote_group(labels, stats, group, top, bottom, whitelist):
+    """
+    Read one group many times (different sizes, spacing and width), and keep the reading that
+    comes up most. We know how many characters the group has, so readings of any other
+    length are thrown away.
+    """
+    # A plate photographed at an angle comes out squeezed sideways even after straightening, and
+    # Tesseract expects normal proportions. How much to stretch is a judgement call (too much
+    # turns a D into an O), so we read with no, a mild and a moderate stretch and pool the votes.
+    aspects = sorted(stats[i][2] / stats[i][3] for i in group)
+    full = min(2.0, max(1.0, 0.45 / aspects[len(aspects) // 2]))
+    stretches = [1.0, 1 + 0.3 * (full - 1), 1 + 0.6 * (full - 1)]
 
-
-def _read_green_by_components(img):
-    return _read_colour_by_components(img, _green_mask, reading_order=False)
-
-
-# --- generic preprocessing variants ---------------------------------------
-
-def _green_text_variant(img):
-    clean, comps, _ = _green_components(img)
-    if clean is None or not comps:
+    votes = Counter()
+    for out_h in (32, 28, 36, 24, 40, 44):
+        for stretch in stretches:
+            for gap in (0.1, 0.2):
+                line = _render(labels, stats, group, top, bottom, out_h, gap, stretch)
+                text = pytesseract.image_to_string(
+                    line, config=f"--oem 3 --psm 7 -c tessedit_char_whitelist={whitelist}"
+                )
+                text = "".join(text.split())
+                if len(text) == len(group):
+                    votes[text] += 1
+        # stop as soon as one reading clearly leads; ambiguous groups keep sampling
+        ranked = votes.most_common(2)
+        if ranked and ranked[0][1] >= 5 and ranked[0][1] - (ranked[1][1] if len(ranked) > 1 else 0) >= 3:
+            break
+    if not votes:
         return None
-    ys, xs = np.where(clean > 0)
-    if xs.size == 0:
+    ranked = votes.most_common(2)
+    if ranked[0][1] < 2 or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
+        return None  # too few readings, or a tie: don't guess
+    return ranked[0][0]
+
+
+def _read_structured(plate):
+    """
+    Read a plate laid out as letters / 3 digits / letters. Each group is read with
+    only the right kind of character allowed, which avoids most 0/O and 8/B mix-ups.
+    Returns None when the plate doesn't have that shape.
+    """
+    segmented = _segment(plate)
+    if segmented is None:
         return None
-    y0, y1 = max(0, ys.min() - 6), min(clean.shape[0], ys.max() + 7)
-    x0, x1 = max(0, xs.min() - 6), min(clean.shape[1], xs.max() + 7)
-    clean = clean[y0:y1, x0:x1]
-    binary = cv2.bitwise_not(clean)
-    binary = cv2.copyMakeBorder(binary, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-    h, w = binary.shape
-    if w < 600:
-        scale = 600 / w
-        binary = cv2.resize(binary, (600, int(h * scale)), interpolation=cv2.INTER_CUBIC)
-    return binary
+    labels, stats, chars = segmented
+    groups = _split_groups(stats, chars)
+    sizes = [len(g) for g in groups]
+    if len(groups) != 3 or not (2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2):
+        return None
+
+    top = min(stats[i][1] for i in chars)
+    bottom = max(stats[i][1] + stats[i][3] for i in chars)
+    parts = []
+    for group, whitelist in zip(groups, (LETTERS, DIGITS, LETTERS)):
+        text = _vote_group(labels, stats, group, top, bottom, whitelist)
+        if text is None:
+            return None
+        parts.append(text)
+    return " ".join(parts)
 
 
-def _variants(img):
-    variants = []
-    green = _green_text_variant(img)
-    if green is not None:
-        variants.append((green, 4.0, True))
-
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    h, w = gray.shape
-    if w < 600:
-        gray = cv2.resize(gray, None, fx=600 / w, fy=600 / w, interpolation=cv2.INTER_CUBIC)
-    gray = cv2.bilateralFilter(gray, 9, 75, 75)
-    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    adaptive = cv2.adaptiveThreshold(
-        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10
-    )
-    variants.extend([
-        (gray, 1.0, False),
-        (otsu, 1.0, False),
-        (adaptive, 1.0, False),
-        (cv2.bitwise_not(otsu), 1.0, False),
-    ])
-    return variants
-
-
-# --- interpretation --------------------------------------------------------
+# --- 3. generic reader: used when the plate doesn't fit the structure ---------
 
 def _fit_layout(window: str, mask: str):
+    """Force `window` into `mask`. Returns (fixed_text, fixes) or None if it can't fit."""
     if len(window) != len(mask):
         return None
     out, fixes = [], 0
@@ -426,8 +329,13 @@ def _group(text: str, sizes) -> str:
 
 
 def _interpret(raw: str):
+    """
+    Return (plate_text, bonus). `bonus` says how plate-like the result is (0 = unknown layout).
+    Tries every layout on every window of the text and keeps the one needing
+    the fewest fixes and the least stray junk.
+    """
     clean = re.sub(r"[^A-Z0-9]", "", raw.upper())
-    best = None
+    best = None  # (rank, text)
     for mask, sizes, priority in LAYOUTS:
         n = len(mask)
         junk = len(clean) - n
@@ -445,64 +353,71 @@ def _interpret(raw: str):
                 best = (rank, _group(fixed, sizes))
     if best:
         return best[1], best[0]
-    if len(clean) >= MIN_PLATE_LEN:
-        return clean, 0
-    return "", 0
+    return clean, 0  # not a known layout: keep the cleaned text, with no bonus
 
 
-# --- reading ---------------------------------------------------------------
+def _variants(img):
+    """Different clean-ups of the same image; different plates read best on different ones."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    if w < 600:
+        gray = cv2.resize(gray, None, fx=600 / w, fy=600 / w, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.bilateralFilter(gray, 9, 75, 75)
+    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    adaptive = cv2.adaptiveThreshold(
+        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10
+    )
+    # the inverted version handles light text on dark plates
+    return [gray, otsu, adaptive, cv2.bitwise_not(otsu)]
 
-def _read(img):
+
+def _read_generic(img):
+    """
+    Read the whole image with every variant and page mode. Readings that agree add up.
+    Returns ({plate: points}, done); `done` means two different clean-ups agreed on a Rwandan plate.
+    """
     votes = defaultdict(float)
-    agree = defaultdict(int)
-
-    red_plate = _read_red_by_components(img)
-    if red_plate:
-        plate, bonus = _interpret(red_plate)
-        if plate and bonus > 0:
-            votes[plate] += (bonus + min(len(plate.replace(" ", "")), 8)) * 10.0
-            return votes, True
-
-    green_plate = _read_green_by_components(img)
-    if green_plate:
-        plate, bonus = _interpret(green_plate)
-        if plate and bonus > 0:
-            votes[plate] += (bonus + min(len(plate.replace(" ", "")), 8)) * 10.0
-            return votes, True
-
-    for variant, weight, is_color in _variants(img):
-        for psm in (7, 8, 6):
-            config = f"--oem 1 --psm {psm}"
+    seen_in = defaultdict(set)
+    for v, variant in enumerate(_variants(img)):
+        for psm in (7, 8, 6):  # single line, single word, block (two-line plates)
+            config = f"--oem 3 --psm {psm} -c tessedit_char_whitelist={ALLOWED}"
             raw = pytesseract.image_to_string(variant, config=config)
             plate, bonus = _interpret("".join(raw.split()))
             if not plate:
                 continue
-            votes[plate] += (bonus + min(len(plate.replace(" ", "")), 8)) * weight
-            if bonus > 0:
-                agree[plate] += 1
-                if is_color and agree[plate] >= AGREEING_READS:
-                    return votes, True
-                if agree[plate] >= AGREEING_READS + 2:
+            votes[plate] += bonus + min(len(plate.replace(" ", "")), 8)
+            if bonus >= 48:
+                seen_in[plate].add(v)
+                if len(seen_in[plate]) >= 2:
                     return votes, True
     return votes, False
 
 
+# --- entry point -------------------------------------------------------------
+
 def recognize_plate(data: bytes) -> str:
+    """Return the registration number, or "" if nothing readable was found."""
     img = _decode(data)
-    totals = defaultdict(float)
     try:
-        done = False
-        candidate_sets = (
-            _find_plates(img) + _find_white_plates(img) + _find_yellow_plates(img),
-            [img],
-        )
-        for candidates in candidate_sets:
-            for candidate in candidates:
-                votes, done = _read(candidate)
-                for plate, points in votes.items():
-                    totals[plate] += points
-                if done:
-                    break
+        confirmed, guesses = _find_plates(img)
+
+        # 1) plates whose content looks right, plus the photo itself (for tight crops)
+        readings = Counter()
+        for region in confirmed + [img]:
+            plate = _read_structured(region)
+            if plate:
+                readings[plate] += 1
+                if readings[plate] >= 2:  # two separate regions agree
+                    return plate
+        if readings:
+            return readings.most_common(1)[0][0]
+
+        # 2) fall back to reading everything and voting
+        totals = defaultdict(float)
+        for region in guesses + [img]:
+            votes, done = _read_generic(region)
+            for plate, points in votes.items():
+                totals[plate] += points
             if done:
                 break
     except pytesseract.TesseractNotFoundError as e:
@@ -515,6 +430,6 @@ def recognize_plate(data: bytes) -> str:
     if not totals:
         return ""
     plate = max(totals, key=totals.get)
-    if len(re.sub(r"[^A-Z0-9]", "", plate)) < MIN_PLATE_LEN:
+    if len(re.sub(r"[^A-Z0-9]", "", plate)) < 3:  # too little to be a plate
         return ""
     return plate

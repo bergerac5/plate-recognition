@@ -23,7 +23,7 @@ export default function CameraCapture({ onCapture, onError, disabled }) {
           </div>
         </>
       ) : (
-        <button className="btn primary" onClick={start} disabled={disabled}>
+        <button className="btn primary" id="camera-button" onClick={start} disabled={disabled}>
           Open camera
         </button>
       )}
