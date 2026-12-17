@@ -14,20 +14,20 @@ def fake_image():
 
 
 class PlateApiTests(APITestCase):
-    url = "/api/v1/plates/"
+    url = "/api/plates/"
 
-    @patch("plates.services.recognize_plate", return_value=("RAB 123 C", 91.0))
+    @patch("plates.services.recognize_plate", return_value="RAB 123 C")
     def test_scan_and_correct(self, _ocr):
         res = self.client.post(self.url, {"image": fake_image()}, format="multipart")
         self.assertEqual(res.status_code, 201)
         self.assertEqual(res.json()["plate_number"], "RAB 123 C")
 
-        scan_id = res.json()["id"]
+        scan_id = res.json()["data"]["id"]
         res = self.client.patch(f"{self.url}{scan_id}/", {"plate_number": "rad 456 b"}, format="json")
         self.assertEqual(res.json()["plate_number"], "RAD 456 B")
-        self.assertTrue(res.json()["is_corrected"])
+        self.assertTrue(res.json()["data"]["is_corrected"])
 
-    @patch("plates.services.recognize_plate", return_value=("", 0.0))
+    @patch("plates.services.recognize_plate", return_value="")
     def test_no_text_returns_422(self, _ocr):
         res = self.client.post(self.url, {"image": fake_image()}, format="multipart")
         self.assertEqual(res.status_code, 422)
@@ -46,7 +46,6 @@ class ScanListTests(APITestCase):
                 image=f"plates/t{i}.jpg",
                 raw_text=f"RAB {100 + i} C",
                 plate_number=f"RAB {100 + i} C",
-                confidence=50 + i,
                 is_corrected=(i % 5 == 0),
             )
 
@@ -60,9 +59,9 @@ class ScanListTests(APITestCase):
         body = self.client.get(self.url, {"search": "RAB110C"}).json()
         self.assertEqual(body["count"], 1)
 
-    def test_corrected_and_confidence(self):
-        body = self.client.get(self.url, {"corrected": "true", "min_confidence": 60}).json()
-        self.assertEqual(body["count"], 3)
+    def test_corrected_filter(self):
+        body = self.client.get(self.url, {"corrected": "true"}).json()
+        self.assertEqual(body["count"], 5)
 
     def test_bad_date_range(self):
         res = self.client.get(self.url, {"date_from": "2026-12-20", "date_to": "2026-12-01"})

@@ -1,0 +1,301 @@
+openapi: 3.0.3
+info:
+  title: License Plate Recognition API
+  version: 1.0.0
+  description: "\n    API for recognizing and managing vehicle license plate scans.\n\n
+    \   Features:\n    - Upload vehicle images for OCR recognition.\n    - Retrieve
+    plate scan records.\n    - Search and filter scan records.\n    - Correct recognized
+    plate numbers.\n    - Delete scan records.\n    "
+paths:
+  /api/plates/:
+    get:
+      operationId: list_plate_scans
+      description: "\n        Retrieve a paginated list of plate scan records.\n\n
+        \       Supports searching, filtering by correction status,\n        filtering
+        by date range, and ordering.\n\n        Pagination is controlled using page
+        and page_size.\n        "
+      summary: List plate scans
+      parameters:
+      - in: query
+        name: corrected
+        schema:
+          type: string
+          enum:
+          - 'false'
+          - 'true'
+        description: Filter scans by whether the plate number was corrected.
+      - in: query
+        name: date_from
+        schema:
+          type: string
+        description: Filter scans created on or after this date (YYYY-MM-DD).
+      - in: query
+        name: date_to
+        schema:
+          type: string
+        description: Filter scans created on or before this date (YYYY-MM-DD).
+      - in: query
+        name: ordering
+        schema:
+          type: string
+          enum:
+          - newest
+          - oldest
+        description: Order scans by creation date. Defaults to newest.
+      - in: query
+        name: page
+        schema:
+          type: integer
+        description: Page number. Defaults to 1.
+      - in: query
+        name: page_size
+        schema:
+          type: integer
+        description: 'Number of records per page. Maximum: 50.'
+      - in: query
+        name: search
+        schema:
+          type: string
+        description: Search by recognized or original plate text.
+      tags:
+      - Plate Scans
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanListResponse'
+          description: ''
+        '400':
+          description: Invalid query parameters
+    post:
+      operationId: create_plate_scan
+      description: "\n        Upload a vehicle image for license plate recognition.\n\n
+        \       The system processes the uploaded image using OCR\n        and attempts
+        to extract the license plate number.\n\n        Supported formats: JPG, JPEG,
+        PNG, BMP.\n        Maximum image size: 8 MB.\n        "
+      summary: Create a plate scan
+      tags:
+      - Plate Scans
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ScanInput'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ScanInput'
+        required: true
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanDetailResponse'
+          description: ''
+        '400':
+          description: Invalid image or validation error
+  /api/plates/{scan_id}/:
+    get:
+      operationId: retrieve_plate_scan
+      description: "\n        Retrieve the details of a specific plate scan using
+        its ID.\n\n        The response includes the uploaded image, original OCR
+        text,\n        recognized plate number, correction status, and creation date.\n
+        \       "
+      summary: Retrieve a plate scan
+      parameters:
+      - in: path
+        name: scan_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Plate Scans
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          description: Plate scan retrieved successfully.
+        '404':
+          description: Plate scan with the specified ID was not found.
+    patch:
+      operationId: update_plate_number
+      description: "\n        Correct the recognized license plate number for an existing
+        scan.\n\n        The supplied plate number is validated, converted to uppercase,\n
+        \       and saved.\n\n        The system also updates the is_corrected field
+        based on\n        whether the corrected value differs from the original OCR
+        text.\n        "
+      summary: Correct a plate number
+      parameters:
+      - in: path
+        name: scan_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Plate Scans
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedPlateUpdate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedPlateUpdate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedPlateUpdate'
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanDetailResponse'
+          description: ''
+        '400':
+          description: Invalid plate number
+        '404':
+          description: Scan not found
+    delete:
+      operationId: delete_plate_scan
+      description: "\n        Delete an existing plate scan using its ID.\n\n        This
+        operation removes the scan record and its\n        associated uploaded image
+        from storage.\n\n        This action cannot be undone.\n        "
+      summary: Delete a plate scan
+      parameters:
+      - in: path
+        name: scan_id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Plate Scans
+      security:
+      - cookieAuth: []
+      - basicAuth: []
+      - {}
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ScanDeleteResponse'
+          description: ''
+        '404':
+          description: Scan not found
+components:
+  schemas:
+    PatchedPlateUpdate:
+      type: object
+      properties:
+        plate_number:
+          type: string
+          pattern: ^[A-Za-z0-9 \-]{1,20}$
+    ScanDeleteResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        plate_number:
+          type: string
+      required:
+      - message
+      - plate_number
+    ScanDetailResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        plate_number:
+          type: string
+        data:
+          $ref: '#/components/schemas/ScanOutput'
+      required:
+      - data
+      - message
+      - plate_number
+    ScanInput:
+      type: object
+      properties:
+        image:
+          type: string
+          format: uri
+      required:
+      - image
+    ScanListResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        count:
+          type: integer
+        page:
+          type: integer
+        page_size:
+          type: integer
+        total_pages:
+          type: integer
+        next:
+          type: boolean
+        previous:
+          type: boolean
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScanOutput'
+      required:
+      - count
+      - data
+      - message
+      - next
+      - page
+      - page_size
+      - previous
+      - total_pages
+    ScanOutput:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        image:
+          type: string
+          format: uri
+        raw_text:
+          type: string
+          maxLength: 100
+        plate_number:
+          type: string
+          maxLength: 20
+        is_corrected:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - id
+      - image
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: sessionid

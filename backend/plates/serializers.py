@@ -62,3 +62,24 @@ class ScanFilterSerializer(serializers.Serializer):
         if "corrected" in attrs:
             attrs["corrected"] = attrs["corrected"] == "true"
         return attrs
+    
+class ScanDetailResponseSerializer(serializers.Serializer):
+    message = serializers.CharField()
+    plate_number = serializers.CharField()
+    data = ScanOutputSerializer()
+
+
+class ScanListResponseSerializer(serializers.Serializer):
+    message = serializers.CharField()
+    count = serializers.IntegerField()
+    page = serializers.IntegerField()
+    page_size = serializers.IntegerField()
+    total_pages = serializers.IntegerField()
+    next = serializers.BooleanField()
+    previous = serializers.BooleanField()
+    data = ScanOutputSerializer(many=True)
+
+
+class ScanDeleteResponseSerializer(serializers.Serializer):
+    message = serializers.CharField()
+    plate_number = serializers.CharField()

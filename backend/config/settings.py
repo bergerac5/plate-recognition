@@ -44,8 +44,12 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
 
+    # Third-party applications
     "rest_framework",
+    "drf_spectacular",
     "corsheaders",
+
+   # Local App
     "plates",
 ]
 
@@ -99,10 +103,27 @@ MEDIA_ROOT = BASE_DIR / "media"
 
 TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
 
-CORS_ALLOWED_ORIGINS = ["http://localhost:5173", "http://localhost:3000"]
+CORS_ALLOWED_ORIGINS = ["http://localhost:5173"]
 
 REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "config.exception_handler.api_exception_handler",
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+}
+
+SPECTACULAR_SETTINGS = {
+    "TITLE": "License Plate Recognition API",
+    "DESCRIPTION": """
+    API for recognizing and managing vehicle license plate scans.
+
+    Features:
+    - Upload vehicle images for OCR recognition.
+    - Retrieve plate scan records.
+    - Search and filter scan records.
+    - Correct recognized plate numbers.
+    - Delete scan records.
+    """,
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
 }
 
 
