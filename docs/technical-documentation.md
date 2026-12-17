@@ -639,7 +639,6 @@ OCR creation tests mock `plates.services.recognize_plate`, allowing API tests to
 | `python manage.py makemigrations` | Create migrations |
 | `python manage.py test` | Run tests |
 | `python manage.py check` | Validate Django configuration |
-| `python manage.py createsuperuser` | Create an administrator |
 | `python manage.py shell` | Open Django shell |
 
 ## Deployment Considerations

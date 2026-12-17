@@ -86,7 +86,7 @@ def _quads_from_mask(mask, area):
     quads = []
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     for c in sorted(contours, key=cv2.contourArea, reverse=True)[:6]:
-        if cv2.contourArea(c) < 0.015 * area:
+        if cv2.contourArea(c) < 0.01 * area:
             continue
         hull = cv2.convexHull(c)
         perimeter = cv2.arcLength(hull, True)
@@ -99,7 +99,7 @@ def _quads_from_mask(mask, area):
         shapes.append(cv2.boxPoints(cv2.minAreaRect(c)).astype("float32"))  # plain rotated rectangle
         for quad in shapes:
             quad_area = cv2.contourArea(quad)
-            if 0.015 * area <= quad_area <= 0.7 * area and cv2.contourArea(c) / quad_area >= 0.7:
+            if 0.01 * area <= quad_area <= 0.75 * area and cv2.contourArea(c) / quad_area >= 0.65:
                 quads.append(quad)
     return quads
 
@@ -107,7 +107,7 @@ def _quads_from_mask(mask, area):
 def _candidate_plates(img):
     """
     Many guesses at where the plate is, each straightened. Guessing is cheap, so we make a lot
-    of guesses (different brightness cut-offs) and let the content decide which ones are real.
+    of guesses (different brightness cut-offs + yellow HSV mask) and let the content decide.
     """
     gray = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), (5, 5), 0)
     area = img.shape[0] * img.shape[1]
@@ -115,19 +115,72 @@ def _candidate_plates(img):
     cutoffs = {otsu} | {float(np.percentile(gray, p)) for p in range(30, 96, 5)} | set(range(60, 231, 15))
 
     found = []  # (quad, straightened plate)
+
+    # 1) Yellow plate isolation in HSV (separates yellow plates from white body / orange blinkers)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    for s_min, v_min in ((50, 80), (80, 110)):
+        lo = np.array([16, s_min, v_min], dtype=np.uint8)
+        hi = np.array([42, 255, 255], dtype=np.uint8)
+        ymask = cv2.inRange(hsv, lo, hi)
+        ymask = cv2.morphologyEx(ymask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        ymask = cv2.morphologyEx(ymask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+        for quad in _quads_from_mask(ymask, area):
+            plate = _warp(img, quad)
+            if plate is None:
+                continue
+            ph, pw = plate.shape[:2]
+            if 0.9 <= pw / ph <= 6.5:
+                found.append((quad, plate))
+
+    # 2) Brightness-based candidates
     for cutoff in sorted(cutoffs):
         bright = (gray > cutoff).astype(np.uint8) * 255
-        for open_size in (5, 15):  # the bigger one cuts a plate loose from bright neighbours
-            mask = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        for close_size, open_size in ((5, 5), (9, 5), (9, 15)):
+            mask = cv2.morphologyEx(bright, cv2.MORPH_CLOSE, np.ones((close_size, close_size), np.uint8))
             mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((open_size, open_size), np.uint8))
             for quad in _quads_from_mask(mask, area):
                 plate = _warp(img, quad)
                 if plate is None:
                     continue
                 ph, pw = plate.shape[:2]
-                if 1.2 <= pw / ph <= 6.5:
+                if 0.9 <= pw / ph <= 6.5:
                     found.append((quad, plate))
     return found
+
+
+def _deskew(plate):
+    """Undo small residual tilt left by the perspective warp, using Hough lines."""
+    if plate is None or plate.size == 0:
+        return plate
+    gray = cv2.cvtColor(plate, cv2.COLOR_BGR2GRAY) if plate.ndim == 3 else plate
+    edges = cv2.Canny(gray, 50, 150)
+    lines = cv2.HoughLinesP(
+        edges, 1, np.pi / 180, 40,
+        minLineLength=max(20, plate.shape[1] * 0.35), maxLineGap=15,
+    )
+    if lines is None:
+        return plate
+
+    # OpenCV returns (N, 1, 4) or (N, 4) depending on version/build; normalise both to rows of 4.
+    lines = np.asarray(lines).reshape(-1, 4)
+    angles = []
+    for x1, y1, x2, y2 in lines:
+        a = float(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        if -30 < a < 30:
+            angles.append(a)
+    if len(angles) < 2:
+        return plate
+    angle = float(np.median(angles))
+    angle = max(-12.0, min(12.0, angle))
+    if abs(angle) < 1.0:
+        return plate
+    h, w = plate.shape[:2]
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), angle, 1.0)
+    border = 255 if plate.ndim == 2 else (255, 255, 255)
+    return cv2.warpAffine(
+        plate, M, (w, h), flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_CONSTANT, borderValue=border,
+    )
 
 
 def _looks_like_a_plate(plate):
@@ -135,9 +188,13 @@ def _looks_like_a_plate(plate):
     segmented = _segment(plate)
     if segmented is None:
         return False
-    _, stats, chars = segmented
-    sizes = [len(g) for g in _split_groups(stats, chars)]
-    return len(sizes) == 3 and 2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2
+    _, stats, chars, h = segmented
+    sizes = [len(g) for g in _split_rows_and_groups(stats, chars, h)]
+    if len(sizes) == 3 and 2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2:
+        return True
+    if len(sizes) == 2 and 2 <= sizes[0] <= 3 and sizes[1] == 4:
+        return True
+    return False
 
 
 def _find_plates(img, limit=3):
@@ -146,8 +203,10 @@ def _find_plates(img, limit=3):
     plate, tightest first, with near-duplicates removed; `guesses` are plate-shaped regions
     that did not pass, kept for the generic reader.
     """
+    candidates = sorted(_candidate_plates(img), key=lambda qp: qp[1].shape[0] * qp[1].shape[1])
     confirmed, guesses, taken = [], [], []
-    for quad, plate in sorted(_candidate_plates(img), key=lambda qp: qp[1].shape[0] * qp[1].shape[1]):
+
+    for quad, plate in candidates:
         center = tuple(float(v) for v in quad.mean(axis=0))
         quad_area = cv2.contourArea(quad)
         duplicate = any(
@@ -161,33 +220,91 @@ def _find_plates(img, limit=3):
             taken.append((quad, quad_area))
             if len(confirmed) == limit:
                 break
-        elif len(guesses) < limit:
+
+    # Pick largest distinct unconfirmed candidates as fallback guesses (instead of smallest noise)
+    guess_taken = list(taken)
+    for quad, plate in reversed(candidates):
+        if len(guesses) >= limit:
+            break
+        center = tuple(float(v) for v in quad.mean(axis=0))
+        quad_area = cv2.contourArea(quad)
+        duplicate = any(
+            cv2.pointPolygonTest(q.reshape(-1, 1, 2), center, False) >= 0 and 0.5 <= quad_area / a <= 2
+            for q, a in guess_taken
+        )
+        if not duplicate:
             guesses.append(plate)
+            guess_taken.append((quad, quad_area))
+
     return confirmed, guesses
 
 
 # --- 2. structured reader: one group of characters at a time ------------------
 
-def _segment(plate):
+def _ink_masks(plate):
+    """
+    Return several candidate binary ink masks (white = text, black = background).
+    Different colour strategies work on different plates:
+      - grayscale Otsu (works for black-on-white, black-on-yellow, etc.)
+      - blue-channel Otsu (very clean for red/dark text on yellow)
+      - explicit red-hue mask (drops emblem, screws, border)
+    """
+    b = cv2.split(plate)[0] if plate.ndim == 3 else plate
+    gray = cv2.GaussianBlur(cv2.cvtColor(plate, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+
+    _, gray_inv = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    masks = [gray_inv]
+
+    blue = cv2.GaussianBlur(b, (5, 5), 0)
+    _, blue_inv = cv2.threshold(blue, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    masks.append(blue_inv)
+
+    if plate.ndim == 3:
+        hsv = cv2.cvtColor(plate, cv2.COLOR_BGR2HSV)
+        red_lo = cv2.inRange(hsv, np.array([0, 60, 0], np.uint8), np.array([15, 255, 210], np.uint8))
+        red_hi = cv2.inRange(hsv, np.array([165, 60, 0], np.uint8), np.array([180, 255, 210], np.uint8))
+        red = cv2.bitwise_or(red_lo, red_hi)
+        if red.mean() > 5:  # only useful when the plate actually has red ink
+            masks.append(red)
+
+    return masks
+
+
+def _segment(plate, ink=None):
     """Find the tall character shapes on a straightened plate (drops border, emblem, screws)."""
     h0, w0 = plate.shape[:2]
     y, x = int(h0 * 0.08), int(w0 * 0.04)  # cut the plate's own border off
-    inner = plate[y : h0 - y, x : w0 - x]
-    gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
-    gray = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
-    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    if ink.mean() > 127:  # mostly "ink" means light text on a dark plate, so flip it
-        ink = cv2.bitwise_not(ink)
+    inner = plate[y:h0 - y, x:w0 - x]
+    if inner.size == 0:
+        return None
+
+    if ink is None:
+        gray = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+        gray = cv2.GaussianBlur(gray, (5, 5), 0)
+        _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        if ink.mean() > 127:  # mostly "ink" means light text on a dark plate, so flip it
+            ink = cv2.bitwise_not(ink)
+    else:
+        ink = ink[y:h0 - y, x:w0 - x]
+        ink = cv2.resize(ink, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
 
     h, w = ink.shape
     n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
-    comps = [i for i in range(1, n) if stats[i][4] > 150 and stats[i][2] < 0.3 * w and stats[i][3] >= 0.4 * h]
+    comps = []
+    for i in range(1, n):
+        cw, ch, ca = stats[i][2], stats[i][3], stats[i][4]
+        # Allow two-line plates (chars ~0.18h-0.5h) and reject round emblems/stickers (cw/ch > 0.85)
+        if ca > 100 and cw < 0.35 * w and ch >= 0.18 * h and (cw / max(ch, 1)) <= 0.85:
+            comps.append(i)
     if len(comps) < 4:
         return None
     tallest = max(stats[i][3] for i in comps)
-    chars = sorted((i for i in comps if stats[i][3] >= 0.75 * tallest), key=lambda i: stats[i][0])
-    return labels, stats, chars
+    chars = [i for i in comps if stats[i][3] >= 0.65 * tallest]
+    if len(chars) < 4:
+        return None
+    chars.sort(key=lambda i: stats[i][0])
+    return labels, stats, chars, h
 
 
 def _split_groups(stats, chars):
@@ -215,6 +332,30 @@ def _split_groups(stats, chars):
     return groups
 
 
+def _split_rows_and_groups(stats, chars, h):
+    """
+    Handle both single-line plates (ABC 123 D) and two-line motorcycle plates
+    (top row: RC, bottom row: 395 K).
+    """
+    if len(chars) < 2:
+        return [list(chars)]
+    centers = sorted((stats[i][1] + stats[i][3] / 2.0, i) for i in chars)
+    max_gap = max((centers[k + 1][0] - centers[k][0] for k in range(len(centers) - 1)), default=0)
+
+    if len(chars) >= 4 and max_gap > 0.18 * h:
+        split_idx = max(range(len(centers) - 1), key=lambda k: centers[k + 1][0] - centers[k][0])
+        split_y = (centers[split_idx][0] + centers[split_idx + 1][0]) / 2.0
+        top = sorted((i for cy, i in centers if cy < split_y), key=lambda i: stats[i][0])
+        bottom = sorted((i for cy, i in centers if cy >= split_y), key=lambda i: stats[i][0])
+        groups = []
+        for row in (top, bottom):
+            if row:
+                groups.extend(_split_groups(stats, row))
+        return groups
+
+    return _split_groups(stats, chars)
+
+
 def _render(labels, stats, group, top, bottom, out_h, gap_frac, stretch=1.0):
     """Draw the group's characters as clean black text on white, at a size Tesseract likes."""
     ch = bottom - top
@@ -231,12 +372,15 @@ def _render(labels, stats, group, top, bottom, out_h, gap_frac, stretch=1.0):
     return cv2.resize(line, None, fx=scale * stretch, fy=scale, interpolation=cv2.INTER_AREA)
 
 
-def _vote_group(labels, stats, group, top, bottom, whitelist):
+def _vote_group(labels, stats, group, whitelist):
     """
     Read one group many times (different sizes, spacing and width), and keep the reading that
     comes up most. We know how many characters the group has, so readings of any other
     length are thrown away.
     """
+    top = min(stats[i][1] for i in group)
+    bottom = max(stats[i][1] + stats[i][3] for i in group)
+
     # A plate photographed at an angle comes out squeezed sideways even after straightening, and
     # Tesseract expects normal proportions. How much to stretch is a judgement call (too much
     # turns a D into an O), so we read with no, a mild and a moderate stretch and pool the votes.
@@ -267,30 +411,45 @@ def _vote_group(labels, stats, group, top, bottom, whitelist):
     return ranked[0][0]
 
 
-def _read_structured(plate):
-    """
-    Read a plate laid out as letters / 3 digits / letters. Each group is read with
-    only the right kind of character allowed, which avoids most 0/O and 8/B mix-ups.
-    Returns None when the plate doesn't have that shape.
-    """
-    segmented = _segment(plate)
-    if segmented is None:
-        return None
-    labels, stats, chars = segmented
-    groups = _split_groups(stats, chars)
+def _read_from_segment(seg):
+    labels, stats, chars, h = seg
+    groups = _split_rows_and_groups(stats, chars, h)
     sizes = [len(g) for g in groups]
-    if len(groups) != 3 or not (2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2):
+    if len(groups) == 3 and 2 <= sizes[0] <= 3 and sizes[1] == 3 and 1 <= sizes[2] <= 2:
+        pass
+    elif len(groups) == 2 and 2 <= sizes[0] <= 3 and sizes[1] == 4:
+        # e.g. bottom row "395K" not split by gap -> split 3 digits + 1 letter
+        groups = [groups[0], groups[1][:3], groups[1][3:]]
+    else:
         return None
 
-    top = min(stats[i][1] for i in chars)
-    bottom = max(stats[i][1] + stats[i][3] for i in chars)
     parts = []
     for group, whitelist in zip(groups, (LETTERS, DIGITS, LETTERS)):
-        text = _vote_group(labels, stats, group, top, bottom, whitelist)
+        text = _vote_group(labels, stats, group, whitelist)
         if text is None:
             return None
         parts.append(text)
     return " ".join(parts)
+
+
+def _read_structured(plate):
+    """
+    Deskew, then try every colour strategy (grayscale / blue channel / red hue),
+    and let them vote. On a yellow plate with red text, two or three masks agree.
+    Returns None when the plate doesn't have the expected shape.
+    """
+    plate = _deskew(plate)
+    votes = Counter()
+    for ink in _ink_masks(plate):
+        seg = _segment(plate, ink=ink)
+        if seg is None:
+            continue
+        text = _read_from_segment(seg)
+        if text:
+            votes[text] += 1
+    if not votes:
+        return None
+    return votes.most_common(1)[0][0]
 
 
 # --- 3. generic reader: used when the plate doesn't fit the structure ---------
@@ -358,17 +517,25 @@ def _interpret(raw: str):
 
 def _variants(img):
     """Different clean-ups of the same image; different plates read best on different ones."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
     h, w = gray.shape
     if w < 600:
         gray = cv2.resize(gray, None, fx=600 / w, fy=600 / w, interpolation=cv2.INTER_CUBIC)
     gray = cv2.bilateralFilter(gray, 9, 75, 75)
-    _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray)
+    _, otsu = cv2.threshold(clahe, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     adaptive = cv2.adaptiveThreshold(
-        gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10
+        clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 10
     )
-    # the inverted version handles light text on dark plates
-    return [gray, otsu, adaptive, cv2.bitwise_not(otsu)]
+
+    # Blue channel: dark text on yellow plates has strong contrast here.
+    b = cv2.split(img)[0] if img.ndim == 3 else img
+    if b.shape[1] < 600:
+        b = cv2.resize(b, None, fx=600 / b.shape[1], fy=600 / b.shape[1], interpolation=cv2.INTER_CUBIC)
+    b = cv2.bilateralFilter(b, 9, 75, 75)
+
+    return [clahe, otsu, adaptive, cv2.bitwise_not(otsu), b]
 
 
 def _read_generic(img):
