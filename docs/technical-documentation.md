@@ -34,7 +34,7 @@ The system does not guarantee OCR accuracy. It is designed to support manual rev
 The system uses a client-server architecture:
 
 - **Frontend:** React application that provides the user interface and maintains UI state with Redux Toolkit.
-- **Backend:** Django and Django REST Framework API that validates requests, processes images, and manages database records.
+- **Backend:** Django and Django REST Framework API with drf-spectacular for OpenAPI documentation.
 - **OCR engine:** OpenCV finds candidate plate regions and Tesseract converts image text to characters.
 - **Database:** PostgreSQL stores scan metadata and plate values.
 - **Storage:** Django local media storage stores uploaded source images.
@@ -96,7 +96,7 @@ For a scan request:
 1. Django routes the request to `ScanListCreateApi`.
 2. `ScanInputSerializer` validates the image.
 3. `scan_create()` sends the image bytes to `recognize_plate()`.
-4. Tesseract produce the plate text.
+4. Tesseract produces the plate text.
 5. `PlateScan.objects.create()` saves the scan.
 6. `ScanOutputSerializer` returns the stored fields.
 
@@ -193,6 +193,20 @@ Base URL:
 
 ```text
 http://127.0.0.1:8000
+```
+
+Development documentation routes:
+
+| Resource | URL |
+|---|---|
+| Swagger UI | `http://127.0.0.1:8000/api/docs/` |
+| ReDoc | `http://127.0.0.1:8000/api/redoc/` |
+| OpenAPI 3.0 JSON schema | `http://127.0.0.1:8000/api/schema/` |
+
+The repository also contains `backend/schema.yml`, generated with:
+
+```powershell
+python manage.py spectacular --file schema.yml --validate
 ```
 
 | Method | Endpoint | Purpose |
@@ -428,36 +442,34 @@ The recognition pipeline is implemented in `backend/plates/ocr.py`.
 1. Decode image bytes using OpenCV.
 2. Reject invalid image data.
 3. Resize images wider than 1600 pixels.
-4. Convert the image to grayscale.
-5. Apply bilateral filtering and edge detection.
-6. Locate plate-shaped four-sided contours.
-7. Crop up to three candidate plate regions.
-8. Fall back to the complete image if no contour is found.
-9. Generate four image variants:
-   - Grayscale
+4. Apply grayscale conversion, bilateral filtering, edge detection, and contour analysis.
+5. Locate plate-shaped four-sided contours and straighten them with perspective correction.
+6. Select up to three distinct confirmed or fallback candidate plate regions.
+7. Try a structured character reader for each candidate and the complete image.
+8. When structured reading does not identify a plate, generate five generic variants:
+   - CLAHE grayscale
    - OTSU threshold
-   - Adaptive threshold
+   - Adaptive Gaussian threshold
    - Inverted OTSU threshold
-10. Run Tesseract with PSM modes 7, 8, and 6.
-11. Restrict OCR characters to uppercase letters and digits.
-12. Format Rwanda plate text and reject results shorter than three alphanumeric characters.
+   - Blue-channel image
+9. Run Tesseract PSM modes 7, 8, and 6 on each generic variant.
+10. Restrict OCR output to uppercase letters and digits.
+11. Normalize and score recognized text, then reject results shorter than three alphanumeric characters.
 
 ### Candidate ranking
 
 The backend combines Tesseract with pattern plausibility:
 
-- 4–9 characters receive a score.
-- Mixed letters and digits receive a score.
-- Known plate formats receive a score.
-- Processing stops early when a candidate score reaches 100.
+- Character length contributes to the result score.
+- Mixed letters and digits contribute to the result score.
+- Recognized layouts receive bonus points.
+- Structured readings that agree on a result may return before generic scanning finishes.
 
 Known formats include:
 
-- Rwanda: `RAB 123 C`
-- Kenya/Uganda: `KDA 123A`
-- Tanzania: `T123 ABC`
-- UK: `AB12 CDE`
-- General: `ABC 1234`
+- Rwanda-style examples: `RAB 123 C`, `RC 972 J`, `RDF 896 K`
+- UK-style: `AB12 CDE`
+- General: `ABC 1234`, `AB 1234`, `ABC 123`
 
 OCR output is heuristic and may be incorrect. The application stores both the raw OCR result and the editable plate number.
 
@@ -624,7 +636,7 @@ Test coverage includes:
 - Invalid uploaded files
 - Pagination
 - Search behavior
-- Correction filters
+- Correction filtering
 - Invalid date ranges
 - Invalid page numbers
 
